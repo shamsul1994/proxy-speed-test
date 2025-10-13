@@ -7,6 +7,7 @@ import { SlidingWindowStore } from '../src/slidingWindow.js';
 import { scoreOf } from '../src/scorer.js';
 import { renderTable } from '../src/table.js';
 import { sleep } from '../src/utils.js';
+import { startDashboardServer } from '../src/server.js';
 
 const program = new Command();
 
@@ -28,6 +29,10 @@ program
   .option('--http2', 'attempt HTTP/2 where supported', false)
   .option('--debug', 'print per-proxy attempt details', false)
   .option('--client <name>', 'http client: axios|undici', 'axios')
+  .option('--serve', 'serve a live dashboard on localhost', false)
+  .option('--port <n>', 'dashboard port', v => parseInt(v, 10), 8787)
+  .option('--host <s>', 'dashboard host', '127.0.0.1')
+  .option('--token <s>', 'optional bearer token for dashboard', '')
   .parse(process.argv);
 
 const opts = program.opts();
@@ -44,23 +49,20 @@ function sortRows(rows) {
   });
 }
 
+// simple concurrency pool runner
 async function withConcurrency(items, limit, worker) {
-  const ret = new Array(items.length);
+  const results = new Array(items.length);
   let i = 0, active = 0;
-  return await new Promise((resolve) => {
+  return new Promise(resolve => {
     const next = () => {
-      if (i >= items.length && active === 0) return resolve(ret);
+      if (i >= items.length && active === 0) return resolve(results);
       while (active < limit && i < items.length) {
         const idx = i++;
         active++;
-        Promise
-          .resolve(worker(items[idx], idx))
-          .then((v) => (ret[idx] = v))
-          .catch((e) => (ret[idx] = { error: e }))
-          .finally(() => {
-            active--;
-            next();
-          });
+        Promise.resolve(worker(items[idx], idx))
+          .then(v => (results[idx] = v))
+          .catch(e => (results[idx] = { error: e }))
+          .finally(() => { active--; next(); });
       }
     };
     next();
@@ -72,11 +74,11 @@ process.on('SIGINT', () => { stop = true; console.error('\n' + chalk.yellow('Sto
 process.on('SIGTERM', () => { stop = true; console.error('\n' + chalk.yellow('Stopping after current tasks...')); });
 
 async function main() {
-  // Validate basic args
-  if (opts.runs < 1) bail('Invalid --runs (must be >= 1)', 1);
-  if (opts.concurrency < 1) bail('Invalid --concurrency (must be >= 1)', 1);
-  if (opts.window < 1) bail('Invalid --window (must be >= 1)', 1);
-  if (!/^https?:\/\//i.test(opts.target)) bail('Target must be http(s) URL', 1);
+  // basic validation
+  if (opts.runs < 1) bail('Invalid --runs (must be >= 1)');
+  if (opts.concurrency < 1) bail('Invalid --concurrency (must be >= 1)');
+  if (opts.window < 1) bail('Invalid --window (must be >= 1)');
+  if (!/^https?:\/\//i.test(opts.target)) bail('Target must be http(s) URL');
   if (!opts.once && !opts.loop) {
     console.error(chalk.yellow('Tip: pass --once or --loop (defaulting to --once).'));
     opts.once = true;
@@ -86,14 +88,20 @@ async function main() {
   try {
     proxies = await loadProxies(opts.proxies);
   } catch (e) {
-    bail(e.message, 1);
+    bail(e.message);
   }
 
   const store = new SlidingWindowStore(opts.window);
   let cycle = 0;
 
+  // optional: start dashboard if requested
+  let broadcaster = null;
+  if (opts.serve) {
+    broadcaster = startDashboardServer({ host: opts.host, port: opts.port, token: opts.token || null });
+  }
+
   do {
-    cycle += 1;
+    cycle++;
     const started = Date.now();
     console.error(chalk.cyan(`\nCycle ${cycle} — testing ${proxies.length} proxies...`));
 
@@ -105,17 +113,15 @@ async function main() {
           runs: opts.runs,
           timeoutMs: opts.timeout,
           http2: !!opts.http2,
-          fastFail: !!opts['fastFail'],
+          fastFail: !!opts.fastFail,
           client: opts.client,
         });
 
         if (opts.debug) {
-          console.error(
-            `[debug] [${opts.client}] ${proxyUrl} => ` +
-            `successRate=${metrics.successRate.toFixed(3)} ` +
-            `medianMs=${Number.isFinite(metrics.medianMs) ? Math.round(metrics.medianMs) : 'NaN'} ` +
-            `p95Ms=${Number.isFinite(metrics.p95Ms) ? Math.round(metrics.p95Ms) : 'NaN'}`
-          );
+          console.error(`[debug] [${opts.client}] ${proxyUrl} → ` +
+            `succ=${metrics.successRate.toFixed(2)} ` +
+            `median=${Number.isFinite(metrics.medianMs) ? Math.round(metrics.medianMs) : 'NaN'} ` +
+            `p95=${Number.isFinite(metrics.p95Ms) ? Math.round(metrics.p95Ms) : 'NaN'}`);
         }
 
         store.push(proxyUrl, metrics);
@@ -123,11 +129,8 @@ async function main() {
         const score = scoreOf(agg);
         return { ...agg, score };
       } catch (e) {
-        if (opts.debug) {
-          console.error(`[debug] ${proxyUrl} => probe error: ${e?.message || e}`);
-        }
-        // Push a failed sample (0 success, NaN timings) so poor proxies are represented
-        store.push(proxyUrl, { successRate: 0, medianMs: Number.NaN, p95Ms: Number.NaN });
+        if (opts.debug) console.error(`[debug] ${proxyUrl} → probe error: ${e?.message || e}`);
+        store.push(proxyUrl, { successRate: 0, medianMs: NaN, p95Ms: NaN });
         const agg = store.aggregated(proxyUrl);
         const score = scoreOf(agg);
         return { ...agg, score, error: e };
@@ -138,11 +141,29 @@ async function main() {
     const elapsed = ((Date.now() - started) / 1000).toFixed(1);
     console.error(chalk.gray(`Cycle ${cycle} finished in ${elapsed}s`));
 
-    let outputRows = sorted;
-    if (opts['bestOnly']) outputRows = sorted.slice(0, 1);
+    if (broadcaster) {
+      broadcaster.broadcast({
+        cycle,
+        timestamp: Date.now(),
+        target: opts.target,
+        window: opts.window,
+        runs: opts.runs,
+        rows: sorted.map(r => ({
+          proxy: r.proxy,
+          samples: r.samples,
+          successRate: Number.isFinite(r.successRate) ? r.successRate : 0,
+          medianMs: Number.isFinite(r.medianMs) ? Math.round(r.medianMs) : null,
+          p95Ms: Number.isFinite(r.p95Ms) ? Math.round(r.p95Ms) : null,
+          score: r.score,
+        })),
+      });
+    }
+
+    let output = sorted;
+    if (opts.bestOnly) output = sorted.slice(0, 1);
 
     if (opts.json) {
-      const json = outputRows.map(r => ({
+      const payload = output.map(r => ({
         proxy: r.proxy,
         samples: r.samples,
         successRate: Number.isFinite(r.successRate) ? r.successRate : 0,
@@ -150,13 +171,9 @@ async function main() {
         p95Ms: Number.isFinite(r.p95Ms) ? Math.round(r.p95Ms) : null,
         score: r.score,
       }));
-      if (opts['bestOnly']) {
-        process.stdout.write(JSON.stringify(json[0] ?? null, null, 2) + '\n');
-      } else {
-        process.stdout.write(JSON.stringify(json, null, 2) + '\n');
-      }
+      process.stdout.write(JSON.stringify(opts.bestOnly ? payload[0] : payload, null, 2) + '\n');
     } else {
-      console.log(renderTable(outputRows));
+      console.log(renderTable(output));
     }
 
     if (opts.once || stop) break;
@@ -171,7 +188,7 @@ async function main() {
   process.exit(0);
 }
 
-main().catch((e) => {
+main().catch(e => {
   console.error(chalk.red('Fatal error: ' + (e?.message || e)));
   process.exit(2);
 });

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>proxy-tester dashboard</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color-scheme: light dark; }
+  body { margin: 24px; }
+  header { display:flex; align-items:baseline; gap:12px; margin-bottom:16px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid #4443; text-align: right; }
+  th:nth-child(2), td:nth-child(2) { text-align: left; }
+  .muted { opacity: .7; }
+  .pill { font-size:12px; padding:2px 6px; border-radius:999px; background:#8882; }
+  .good { color: #2aa746; } .warn { color:#c98a17; } .bad { color:#d43b3b; }
+  footer { margin-top: 16px; font-size: 12px; }
+  .row:hover { background: #8881; }
+</style>
+</head>
+<body>
+<header>
+  <h1>proxy-tester</h1>
+  <span id="cycle" class="pill muted">waiting…</span>
+  <span id="ts" class="muted"></span>
+  <div style="margin-left:auto">
+    <button id="exportBtn">Export JSON</button>
+  </div>
+</header>
+
+<table id="tbl">
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Proxy</th>
+      <th>Succ</th>
+      <th>Median</th>
+      <th>p95</th>
+      <th>Score</th>
+      <th>Samples</th>
+    </tr>
+  </thead>
+  <tbody id="tbody"></tbody>
+</table>
+
+<footer class="muted">
+  Live results (sliding window averages). Sorted by score desc, then median asc.
+</footer>
+
+<script>
+const tbody = document.getElementById('tbody');
+const cycleEl = document.getElementById('cycle');
+const tsEl = document.getElementById('ts');
+const exportBtn = document.getElementById('exportBtn');
+let last = null;
+
+function fmtPct(n){ return Number.isFinite(n) ? Math.round(n*100)+'%' : '–'; }
+function fmtMs(n){ return Number.isFinite(n) ? Math.round(n)+'ms' : '–'; }
+function fmtScore(n){ return Number.isFinite(n) ? n.toFixed(3) : '–'; }
+
+function render(payload){
+  last = payload;
+  cycleEl.textContent = 'cycle ' + payload.cycle;
+  tsEl.textContent = new Date(payload.timestamp).toLocaleTimeString();
+  tbody.innerHTML = '';
+  (payload.rows || []).forEach((r, i) => {
+    const tr = document.createElement('tr'); tr.className = 'row';
+    tr.innerHTML = `
+      <td>${i+1}</td>
+      <td style="max-width:420px; overflow:hidden; text-overflow:ellipsis;">${r.proxy}</td>
+      <td>${fmtPct(r.successRate)}</td>
+      <td>${fmtMs(r.medianMs)}</td>
+      <td>${fmtMs(r.p95Ms)}</td>
+      <td>${fmtScore(r.score)}</td>
+      <td class="muted">${r.samples ?? ''}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+exportBtn.onclick = () => {
+  const blob = new Blob([JSON.stringify(last ?? {}, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `proxy-tester-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+// Initial fetch for a quick first paint
+fetch('/api/results').then(r => r.json()).then(render).catch(() => {});
+
+// Live stream
+const urlParams = new URLSearchParams(window.location.search);
+const token = urlParams.get('token');
+const es = new EventSource('/events' + (token ? ('?token=' + encodeURIComponent(token)) : ''));
+es.onmessage = (e) => { try { render(JSON.parse(e.data)); } catch(_){} };
+</script>
+</body>
+</html>
