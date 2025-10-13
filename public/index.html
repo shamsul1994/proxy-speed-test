@@ -1,100 +1,190 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<title>proxy-tester dashboard</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<style>
-  :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color-scheme: light dark; }
-  body { margin: 24px; }
-  header { display:flex; align-items:baseline; gap:12px; margin-bottom:16px; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { padding: 8px 10px; border-bottom: 1px solid #4443; text-align: right; }
-  th:nth-child(2), td:nth-child(2) { text-align: left; }
-  .muted { opacity: .7; }
-  .pill { font-size:12px; padding:2px 6px; border-radius:999px; background:#8882; }
-  .good { color: #2aa746; } .warn { color:#c98a17; } .bad { color:#d43b3b; }
-  footer { margin-top: 16px; font-size: 12px; }
-  .row:hover { background: #8881; }
-</style>
-</head>
-<body>
-<header>
-  <h1>proxy-tester</h1>
-  <span id="cycle" class="pill muted">waiting…</span>
-  <span id="ts" class="muted"></span>
-  <div style="margin-left:auto">
-    <button id="exportBtn">Export JSON</button>
-  </div>
-</header>
+  <head>
+    <meta charset="utf-8" />
+    <title>proxy-tester dashboard</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      :root {
+        font-family:
+          system-ui,
+          -apple-system,
+          Segoe UI,
+          Roboto,
+          sans-serif;
+        color-scheme: light dark;
+      }
+      body {
+        margin: 24px;
+      }
+      header {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+      }
+      th,
+      td {
+        padding: 8px 10px;
+        border-bottom: 1px solid #4443;
+        text-align: right;
+      }
+      th:nth-child(3),
+      td:nth-child(3) {
+        text-align: left;
+      } /* proxy column */
+      .muted {
+        opacity: 0.7;
+      }
+      .row:hover {
+        background: #8881;
+      }
 
-<table id="tbl">
-  <thead>
-    <tr>
-      <th>#</th>
-      <th>Proxy</th>
-      <th>Succ</th>
-      <th>Median</th>
-      <th>p95</th>
-      <th>Score</th>
-      <th>Samples</th>
-    </tr>
-  </thead>
-  <tbody id="tbody"></tbody>
-</table>
+      /* Movement styling */
+      .delta {
+        text-align: center;
+        width: 64px;
+      }
+      .delta .up {
+        color: #1aa251;
+      } /* green */
+      .delta .down {
+        color: #d43b3b;
+      } /* red */
+      .delta .same {
+        color: #888;
+      } /* gray */
+      .delta .new {
+        color: #3b7bd4;
+      } /* blue */
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>proxy-tester</h1>
+      <span id="meta" class="muted"></span>
+      <div style="margin-left: auto">
+        <button id="exportBtn">Export JSON</button>
+      </div>
+    </header>
 
-<footer class="muted">
-  Live results (sliding window averages). Sorted by score desc, then median asc.
-</footer>
+    <table id="tbl">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Δ</th>
+          <th>Proxy</th>
+          <th>Succ</th>
+          <th>Median</th>
+          <th>p95</th>
+          <th>Score</th>
+          <th>Samples</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
 
-<script>
-const tbody = document.getElementById('tbody');
-const cycleEl = document.getElementById('cycle');
-const tsEl = document.getElementById('ts');
-const exportBtn = document.getElementById('exportBtn');
-let last = null;
+    <script>
+      const tbody = document.getElementById("tbody");
+      const meta = document.getElementById("meta");
+      const exportBtn = document.getElementById("exportBtn");
 
-function fmtPct(n){ return Number.isFinite(n) ? Math.round(n*100)+'%' : '–'; }
-function fmtMs(n){ return Number.isFinite(n) ? Math.round(n)+'ms' : '–'; }
-function fmtScore(n){ return Number.isFinite(n) ? n.toFixed(3) : '–'; }
+      let lastSnapshot = null;
+      /* prevRanks remembers rank per proxy across cycles
+   key: proxy URL string, value: previous rank (1-based) */
+      let prevRanks = new Map();
 
-function render(payload){
-  last = payload;
-  cycleEl.textContent = 'cycle ' + payload.cycle;
-  tsEl.textContent = new Date(payload.timestamp).toLocaleTimeString();
-  tbody.innerHTML = '';
-  (payload.rows || []).forEach((r, i) => {
-    const tr = document.createElement('tr'); tr.className = 'row';
-    tr.innerHTML = `
-      <td>${i+1}</td>
-      <td style="max-width:420px; overflow:hidden; text-overflow:ellipsis;">${r.proxy}</td>
+      function fmtPct(n) {
+        return Number.isFinite(n) ? Math.round(n * 100) + "%" : "–";
+      }
+      function fmtMs(n) {
+        return Number.isFinite(n) ? Math.round(n) + "ms" : "–";
+      }
+      function fmtScore(n) {
+        return Number.isFinite(n) ? n.toFixed(3) : "–";
+      }
+
+      function deltaBadge(delta) {
+        if (delta === null || delta === undefined)
+          return '<span class="new">●</span>'; // first seen
+        if (delta > 0) return `<span class="up">▲${delta}</span>`; // moved up
+        if (delta < 0) return `<span class="down">▼${Math.abs(delta)}</span>`; // moved down
+        return '<span class="same">–</span>'; // unchanged
+      }
+
+      function render(payload) {
+        lastSnapshot = payload;
+        const when = new Date(payload.timestamp).toLocaleTimeString();
+        const intervalStr =
+          payload.interval != null ? ` • interval=${payload.interval}s` : "";
+        meta.textContent = `cycle ${payload.cycle} • ${when} • window=${payload.window} • runs=${payload.runs}${intervalStr}`;
+
+        const rows = payload.rows || [];
+        // compute current rank & delta vs previous ranks (client-side only)
+        const enhanced = rows.map((r, idx) => {
+          const rank = idx + 1;
+          const prev = prevRanks.has(r.proxy) ? prevRanks.get(r.proxy) : null;
+          const delta = prev === null ? null : prev - rank; // +up, -down
+          return { ...r, rank, delta };
+        });
+
+        // update prevRanks for the next cycle
+        prevRanks = new Map(enhanced.map((r) => [r.proxy, r.rank]));
+
+        // render table
+        tbody.innerHTML = "";
+        enhanced.forEach((r) => {
+          const tr = document.createElement("tr");
+          tr.className = "row";
+          tr.innerHTML = `
+      <td>${r.rank}</td>
+      <td class="delta">${deltaBadge(r.delta)}</td>
+      <td style="max-width:520px;overflow:hidden;text-overflow:ellipsis">${
+        r.proxy
+      }</td>
       <td>${fmtPct(r.successRate)}</td>
       <td>${fmtMs(r.medianMs)}</td>
       <td>${fmtMs(r.p95Ms)}</td>
       <td>${fmtScore(r.score)}</td>
-      <td class="muted">${r.samples ?? ''}</td>
+      <td class="muted">${r.samples ?? ""}</td>
     `;
-    tbody.appendChild(tr);
-  });
-}
+          tbody.appendChild(tr);
+        });
+      }
 
-exportBtn.onclick = () => {
-  const blob = new Blob([JSON.stringify(last ?? {}, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `proxy-tester-${Date.now()}.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-};
+      // export current snapshot
+      exportBtn.onclick = () => {
+        const blob = new Blob([JSON.stringify(lastSnapshot ?? {}, null, 2)], {
+          type: "application/json",
+        });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `proxy-tester-${Date.now()}.json`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      };
 
-// Initial fetch for a quick first paint
-fetch('/api/results').then(r => r.json()).then(render).catch(() => {});
+      // initial paint
+      fetch("/api/results")
+        .then((r) => r.json())
+        .then(render)
+        .catch(() => {});
 
-// Live stream
-const urlParams = new URLSearchParams(window.location.search);
-const token = urlParams.get('token');
-const es = new EventSource('/events' + (token ? ('?token=' + encodeURIComponent(token)) : ''));
-es.onmessage = (e) => { try { render(JSON.parse(e.data)); } catch(_){} };
-</script>
-</body>
+      // live updates via SSE
+      const urlParams = new URLSearchParams(window.location.search);
+      const token = urlParams.get("token");
+      const es = new EventSource(
+        "/events" + (token ? "?token=" + encodeURIComponent(token) : "")
+      );
+      es.onmessage = (e) => {
+        try {
+          render(JSON.parse(e.data));
+        } catch {}
+      };
+    </script>
+  </body>
 </html>

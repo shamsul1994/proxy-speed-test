@@ -148,6 +148,7 @@ async function main() {
         target: opts.target,
         window: opts.window,
         runs: opts.runs,
+        interval: opts.interval,   
         rows: sorted.map(r => ({
           proxy: r.proxy,
           samples: r.samples,
