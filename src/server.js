@@ -8,6 +8,7 @@ export function startDashboardServer({
   host = "127.0.0.1",
   port = 8787,
   token = null,
+  proxiesPath = null,
 }) {
   const hub = createSSEHub();
   const __filename = fileURLToPath(import.meta.url);
@@ -39,6 +40,29 @@ export function startDashboardServer({
       }
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(hub.getLast() ?? { cycle: 0, rows: [] }));
+      return;
+    }
+
+    // Accept uploaded proxies file (plain text). Writes to the configured proxiesPath.
+    if (u.pathname === "/api/upload-proxies" && req.method === "POST") {
+      if (!proxiesPath) {
+        res.writeHead(400);
+        res.end('No proxiesPath configured on server');
+        return;
+      }
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => body += chunk);
+      req.on('end', async () => {
+        try {
+          await fs.writeFile(proxiesPath, body, 'utf8');
+          res.writeHead(200);
+          res.end('OK');
+        } catch (e) {
+          res.writeHead(500);
+          res.end('Failed to write proxies file');
+        }
+      });
       return;
     }
 

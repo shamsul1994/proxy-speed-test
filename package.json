@@ -12,7 +12,11 @@
   "scripts": {
     "start": "node bin/proxy-tester.js --help",
     "lint": "echo 'Add your linter here'",
-    "test": "node -e \"console.log('No tests yet')\""
+    "test": "node -e \"console.log('No tests yet')\"",
+    "build:bundle": "esbuild bin/proxy-tester.js --bundle --platform=node --target=node18 --format=cjs --outfile=dist/cli.cjs",
+    "build:exe": "pkg dist/cli.cjs --targets node18-win-x64 --output dist/proxy-tester.exe",
+    "build:win": "npm run build:bundle && npm run build:exe",
+    "build:all": "npm run build:win"
   },
   "keywords": [
     "proxy",
@@ -34,5 +38,10 @@
     "https-proxy-agent": "^7.0.2",
     "socks-proxy-agent": "^8.0.2",
     "axios": "^1.7.7"
+  }
+
+  ,"devDependencies": {
+    "esbuild": "^0.19.0",
+    "pkg": "^5.8.0"
   }
 }

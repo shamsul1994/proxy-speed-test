@@ -14,7 +14,7 @@ const program = new Command();
 program
   .name('proxy-tester')
   .description('Benchmark proxies for latency & reliability, rank with sliding window')
-  .requiredOption('--proxies <path>', 'path to proxies.txt')
+  .option('--proxies <path>', 'path to proxies.txt', 'examples/proxies.txt')
   .option('--target <url>', 'target URL to GET', 'https://www.google.com/generate_204')
   .option('--runs <n>', 'requests per proxy per cycle', v => parseInt(v, 10), 3)
   .option('--timeout <ms>', 'per-request timeout (ms)', v => parseInt(v, 10), 3000)
@@ -84,11 +84,11 @@ async function main() {
     opts.once = true;
   }
 
-  let proxies;
+  let proxies = [];
   try {
     proxies = await loadProxies(opts.proxies);
   } catch (e) {
-    bail(e.message);
+    console.error(chalk.yellow(`Warning: failed to load proxies at startup: ${e.message}`));
   }
 
   const store = new SlidingWindowStore(opts.window);
@@ -97,12 +97,31 @@ async function main() {
   // optional: start dashboard if requested
   let broadcaster = null;
   if (opts.serve) {
-    broadcaster = startDashboardServer({ host: opts.host, port: opts.port, token: opts.token || null });
+    broadcaster = startDashboardServer({ host: opts.host, port: opts.port, token: opts.token || null, proxiesPath: opts.proxies });
   }
 
   do {
     cycle++;
     const started = Date.now();
+    // attempt to reload proxies from disk so uploads from the dashboard take effect
+    try {
+      const reloaded = await loadProxies(opts.proxies);
+      if (reloaded && reloaded.length) proxies = reloaded;
+    } catch (e) {
+      console.error(chalk.yellow(`Warning: failed to reload proxies: ${e.message}`));
+    }
+    if (!proxies.length) {
+      console.error(chalk.yellow('No proxies available; sleeping and retrying...'));
+      if (opts.once || stop) break;
+      const waitSec = Math.max(0, opts.interval);
+      console.error(chalk.gray(`Sleeping ${waitSec}s... (Ctrl+C to stop)`));
+      for (let i = 0; i < waitSec; i++) {
+        if (stop) break;
+        await sleep(1000);
+      }
+      if (!opts.loop) break;
+      continue;
+    }
     console.error(chalk.cyan(`\nCycle ${cycle} — testing ${proxies.length} proxies...`));
 
     const results = await withConcurrency(proxies, opts.concurrency, async (proxyUrl) => {

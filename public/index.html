@@ -67,7 +67,9 @@
     <header>
       <h1>proxy-tester</h1>
       <span id="meta" class="muted"></span>
-      <div style="margin-left: auto">
+      <div style="margin-left: auto; display:flex; gap:8px; align-items:center">
+        <input id="fileInput" type="file" accept="text/plain" />
+        <button id="uploadBtn">Upload proxies</button>
         <button id="exportBtn">Export JSON</button>
       </div>
     </header>
@@ -166,6 +168,27 @@
         a.download = `proxy-tester-${Date.now()}.json`;
         a.click();
         URL.revokeObjectURL(a.href);
+      };
+
+      // upload proxies file to server
+      const fileInput = document.getElementById('fileInput');
+      const uploadBtn = document.getElementById('uploadBtn');
+      uploadBtn.onclick = async () => {
+        const f = fileInput.files && fileInput.files[0];
+        if (!f) { alert('Select a proxies.txt file first'); return; }
+        const text = await f.text();
+        try {
+          const token = new URLSearchParams(window.location.search).get('token');
+          const res = await fetch('/api/upload-proxies' + (token ? '?token=' + encodeURIComponent(token) : ''), {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain' },
+            body: text,
+          });
+          if (!res.ok) throw new Error(await res.text());
+          alert('Uploaded proxies file. Server will reload on next cycle.');
+        } catch (e) {
+          alert('Upload failed: ' + (e?.message || e));
+        }
       };
 
       // initial paint
